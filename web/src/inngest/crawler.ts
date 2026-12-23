@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { hrefsFor, readableText } from '@/lib/html-extract';
 import OpenAI from 'openai';
 import { inArray } from 'drizzle-orm';
 import { revalidateTag } from 'next/cache';
@@ -45,7 +45,7 @@ const DIRECT_LINKS = [
 // src/lib/ai-models.ts).
 
 // Search queries for discovery beyond the hardcoded directories/links above.
-// Unlike DIRECTORIES (which needs a hand-written cheerio selector per site)
+// Unlike DIRECTORIES (which needs a hand-written selector per site)
 // this scales to any provider a query happens to surface, at the cost of
 // noisier results — hence the is_scholarship guard in the extract step below.
 const SEARCH_QUERIES = [
@@ -92,7 +92,6 @@ async function fetchHtml(url: string): Promise<string> {
  * and keep only same-host article links.
  */
 function extractListingLinks(html: string, pageUrl: string): string[] {
-  const $ = cheerio.load(html);
   const host = new URL(pageUrl).host;
   const selectors = [
     'div.post.clearfix h2 a',
@@ -105,19 +104,15 @@ function extractListingLinks(html: string, pageUrl: string): string[] {
     'article a[rel="bookmark"]',
   ];
   const links = new Set<string>();
-  for (const selector of selectors) {
-    $(selector).each((_, el) => {
-      const href = $(el).attr('href');
-      if (!href) return;
-      try {
-        const abs = new URL(href, pageUrl);
-        if (abs.host === host && !/\/(category|tag|page|author)\//.test(abs.pathname)) {
-          links.add(abs.toString());
-        }
-      } catch {
-        // ignore malformed hrefs
+  for (const href of hrefsFor(html, selectors)) {
+    try {
+      const abs = new URL(href, pageUrl);
+      if (abs.host === host && !/\/(category|tag|page|author)\//.test(abs.pathname)) {
+        links.add(abs.toString());
       }
-    });
+    } catch {
+      // ignore malformed hrefs
+    }
   }
   return [...links];
 }
@@ -150,7 +145,7 @@ export const discoverScholarships = inngest.createFunction(
   {
     id: 'discover-scholarships',
     triggers: [{ event: 'crawl.discover' }],
-    // Retry the discovery itself up to 2 times if cheerio fails
+    // Retry the discovery itself up to 2 times if scraping fails
     retries: 2,
   },
   async ({ step }) => {
@@ -226,9 +221,11 @@ export const processScholarshipLink = inngest.createFunction(
 
     const extracted = await step.run('extract', async () => {
       if (!process.env.NVIDIA_API_KEY) throw new Error('NVIDIA_API_KEY is not set');
-      const $ = cheerio.load(await fetchHtml(url));
-      $('script, style, noscript, nav, footer, header, aside, form').remove();
-      const text = ($('div.entry').text() || $('article').text() || $('main').text() || $('body').text())
+      const text = readableText(
+        await fetchHtml(url),
+        ['script', 'style', 'noscript', 'nav', 'footer', 'header', 'aside', 'form'],
+        ['div.entry', 'article', 'main', 'body'],
+      )
         .replace(/\s+/g, ' ')
         .trim()
         .substring(0, 15000);
